@@ -89,6 +89,10 @@ _project_root = os.path.abspath(os.path.join(_backend_dir, '..'))
 sys.path.insert(0, _scripts_dir)
 sys.path.insert(0, _backend_dir)
 
+from focus_group_runtime import (
+    create_local_model, run_discussion_round, run_nps_survey, stage_for_round, validate_round_count,
+)
+
 # 加载项目根目录的 .env 文件（包含 LLM_API_KEY 等配置）
 from dotenv import load_dotenv
 _env_file = os.path.join(_project_root, '.env')
@@ -704,11 +708,16 @@ def fetch_new_actions_from_db(
                 action_args = json.loads(info_json) if info_json else {}
             except json.JSONDecodeError:
                 action_args = {}
+            if action == 'interview' and str(action_args.get('prompt', '')).startswith('FOCUS_GROUP_DISCUSSION'):
+                # The published post is the canonical discussion record.
+                continue
             
             # 精简 action_args，只保留关键字段（保留完整内容，不截断）
             simplified_args = {}
             if 'content' in action_args:
                 simplified_args['content'] = action_args['content']
+            if 'response' in action_args:
+                simplified_args['response'] = action_args['response']
             if 'post_id' in action_args:
                 simplified_args['post_id'] = action_args['post_id']
             if 'comment_id' in action_args:
@@ -982,59 +991,8 @@ def _get_comment_info(
 
 
 def create_model(config: Dict[str, Any], use_boost: bool = False):
-    """
-    创建LLM模型
-    
-    支持双 LLM 配置，用于并行模拟时提速：
-    - 通用配置：LLM_API_KEY, LLM_BASE_URL, LLM_MODEL_NAME
-    - 加速配置（可选）：LLM_BOOST_API_KEY, LLM_BOOST_BASE_URL, LLM_BOOST_MODEL_NAME
-    
-    如果配置了加速 LLM，并行模拟时可以让不同平台使用不同的 API 服务商，提高并发能力。
-    
-    Args:
-        config: 模拟配置字典
-        use_boost: 是否使用加速 LLM 配置（如果可用）
-    """
-    # 检查是否有加速配置
-    boost_api_key = os.environ.get("LLM_BOOST_API_KEY", "")
-    boost_base_url = os.environ.get("LLM_BOOST_BASE_URL", "")
-    boost_model = os.environ.get("LLM_BOOST_MODEL_NAME", "")
-    has_boost_config = bool(boost_api_key)
-    
-    # 根据参数和配置情况选择使用哪个 LLM
-    if use_boost and has_boost_config:
-        # 使用加速配置
-        llm_api_key = boost_api_key
-        llm_base_url = boost_base_url
-        llm_model = boost_model or os.environ.get("LLM_MODEL_NAME", "")
-        config_label = "[加速LLM]"
-    else:
-        # 使用通用配置
-        llm_api_key = os.environ.get("LLM_API_KEY", "")
-        llm_base_url = os.environ.get("LLM_BASE_URL", "")
-        llm_model = os.environ.get("LLM_MODEL_NAME", "")
-        config_label = "[通用LLM]"
-    
-    # 如果 .env 中没有模型名，则使用 config 作为备用
-    if not llm_model:
-        llm_model = config.get("llm_model", "gpt-4o-mini")
-    
-    # 设置 camel-ai 所需的环境变量
-    if llm_api_key:
-        os.environ["OPENAI_API_KEY"] = llm_api_key
-    
-    if not os.environ.get("OPENAI_API_KEY"):
-        raise ValueError("缺少 API Key 配置，请在项目根目录 .env 文件中设置 LLM_API_KEY")
-    
-    if llm_base_url:
-        os.environ["OPENAI_API_BASE_URL"] = llm_base_url
-    
-    print(f"{config_label} model={llm_model}, base_url={llm_base_url[:40] if llm_base_url else '默认'}...")
-    
-    return ModelFactory.create(
-        model_platform=ModelPlatformType.OPENAI,
-        model_type=llm_model,
-    )
+    """All discussion platforms use local Ollama, including the boost path."""
+    return create_local_model()
 
 
 def get_active_agents_for_round(
@@ -1126,7 +1084,12 @@ async def run_twitter_simulation(
     
     log_info("初始化...")
     
-    # Twitter 使用通用 LLM 配置
+    # Twitter discussion uses local Ollama.
+    timing = config.get("time_config", {})
+    planned_rounds = (timing.get("total_simulation_hours", 72) * 60) // timing.get("minutes_per_round", 30)
+    if max_rounds is not None and max_rounds > 0:
+        planned_rounds = min(planned_rounds, max_rounds)
+    validate_round_count(planned_rounds)
     model = create_model(config, use_boost=False)
     
     # OASIS Twitter使用CSV格式
@@ -1223,6 +1186,7 @@ async def run_twitter_simulation(
         if total_rounds < original_rounds:
             log_info(f"轮数已截断: {original_rounds} -> {total_rounds} (max_rounds={max_rounds})")
     
+    validate_round_count(total_rounds)
     start_time = datetime.now()
     
     for round_num in range(total_rounds):
@@ -1236,22 +1200,22 @@ async def run_twitter_simulation(
         simulated_hour = (simulated_minutes // 60) % 24
         simulated_day = simulated_minutes // (60 * 24) + 1
         
-        active_agents = get_active_agents_for_round(
-            result.env, config, simulated_hour, round_num
-        )
+        active_agents = list(result.env.agent_graph.get_agents())
+        stage_id, stage_title, _ = stage_for_round(round_num, total_rounds)
+        log_info(f"Focus Group [{stage_id}]: {stage_title}")
         
         # 无论是否有活跃agent，都记录round开始
         if action_logger:
             action_logger.log_round_start(round_num + 1, simulated_hour)
         
         if not active_agents:
-            # 没有活跃agent时也记录round结束（actions_count=0）
-            if action_logger:
-                action_logger.log_round_end(round_num + 1, 0)
-            continue
+            raise ValueError("Focus Group requires at least one participant")
         
-        actions = {agent: LLMAction() for _, agent in active_agents}
-        await result.env.step(actions)
+        await run_discussion_round(
+            result.env, config, round_num, total_rounds,
+            should_stop=lambda: bool(_shutdown_event and _shutdown_event.is_set()),
+            on_turn=lambda metric: log_info(f"FOCUS_GROUP_METRIC {json.dumps(metric, ensure_ascii=False)}"),
+        )
         
         # 从数据库获取实际执行的动作并记录
         actual_actions, last_rowid = fetch_new_actions_from_db(
@@ -1278,6 +1242,25 @@ async def run_twitter_simulation(
             progress = (round_num + 1) / total_rounds * 100
             log_info(f"Day {simulated_day}, {simulated_hour:02d}:00 - Round {round_num + 1}/{total_rounds} ({progress:.1f}%)")
     
+    if not (_shutdown_event and _shutdown_event.is_set()):
+        log_info("Focus Group: hỏi NPS riêng từng persona sau thảo luận")
+        surveyed = await run_nps_survey(
+            result.env, config,
+            should_stop=lambda: bool(_shutdown_event and _shutdown_event.is_set()),
+        )
+        actual_actions, last_rowid = fetch_new_actions_from_db(db_path, last_rowid, agent_names)
+        for action_data in actual_actions:
+            if action_logger:
+                action_logger.log_action(
+                    round_num=total_rounds + 1,
+                    agent_id=action_data['agent_id'],
+                    agent_name=action_data['agent_name'],
+                    action_type=action_data['action_type'],
+                    action_args=action_data['action_args'],
+                )
+                total_actions += 1
+        log_info(f"Focus Group: đã hỏi NPS {surveyed} persona")
+
     # 注意：不关闭环境，保留给Interview使用
     
     if action_logger:
@@ -1295,7 +1278,8 @@ async def run_reddit_simulation(
     simulation_dir: str,
     action_logger: Optional[PlatformActionLogger] = None,
     main_logger: Optional[SimulationLogManager] = None,
-    max_rounds: Optional[int] = None
+    max_rounds: Optional[int] = None,
+    collect_nps: bool = True,
 ) -> PlatformSimulation:
     """运行Reddit模拟
     
@@ -1319,6 +1303,11 @@ async def run_reddit_simulation(
     log_info("初始化...")
     
     # Reddit 使用加速 LLM 配置（如果有的话，否则回退到通用配置）
+    timing = config.get("time_config", {})
+    planned_rounds = (timing.get("total_simulation_hours", 72) * 60) // timing.get("minutes_per_round", 30)
+    if max_rounds is not None and max_rounds > 0:
+        planned_rounds = min(planned_rounds, max_rounds)
+    validate_round_count(planned_rounds)
     model = create_model(config, use_boost=True)
     
     profile_path = os.path.join(simulation_dir, "reddit_profiles.json")
@@ -1422,6 +1411,7 @@ async def run_reddit_simulation(
         if total_rounds < original_rounds:
             log_info(f"轮数已截断: {original_rounds} -> {total_rounds} (max_rounds={max_rounds})")
     
+    validate_round_count(total_rounds)
     start_time = datetime.now()
     
     for round_num in range(total_rounds):
@@ -1435,22 +1425,22 @@ async def run_reddit_simulation(
         simulated_hour = (simulated_minutes // 60) % 24
         simulated_day = simulated_minutes // (60 * 24) + 1
         
-        active_agents = get_active_agents_for_round(
-            result.env, config, simulated_hour, round_num
-        )
+        active_agents = list(result.env.agent_graph.get_agents())
+        stage_id, stage_title, _ = stage_for_round(round_num, total_rounds)
+        log_info(f"Focus Group [{stage_id}]: {stage_title}")
         
         # 无论是否有活跃agent，都记录round开始
         if action_logger:
             action_logger.log_round_start(round_num + 1, simulated_hour)
         
         if not active_agents:
-            # 没有活跃agent时也记录round结束（actions_count=0）
-            if action_logger:
-                action_logger.log_round_end(round_num + 1, 0)
-            continue
+            raise ValueError("Focus Group requires at least one participant")
         
-        actions = {agent: LLMAction() for _, agent in active_agents}
-        await result.env.step(actions)
+        await run_discussion_round(
+            result.env, config, round_num, total_rounds,
+            should_stop=lambda: bool(_shutdown_event and _shutdown_event.is_set()),
+            on_turn=lambda metric: log_info(f"FOCUS_GROUP_METRIC {json.dumps(metric, ensure_ascii=False)}"),
+        )
         
         # 从数据库获取实际执行的动作并记录
         actual_actions, last_rowid = fetch_new_actions_from_db(
@@ -1477,6 +1467,25 @@ async def run_reddit_simulation(
             progress = (round_num + 1) / total_rounds * 100
             log_info(f"Day {simulated_day}, {simulated_hour:02d}:00 - Round {round_num + 1}/{total_rounds} ({progress:.1f}%)")
     
+    if collect_nps and not (_shutdown_event and _shutdown_event.is_set()):
+        log_info("Focus Group: hỏi NPS riêng từng persona sau thảo luận")
+        surveyed = await run_nps_survey(
+            result.env, config,
+            should_stop=lambda: bool(_shutdown_event and _shutdown_event.is_set()),
+        )
+        actual_actions, last_rowid = fetch_new_actions_from_db(db_path, last_rowid, agent_names)
+        for action_data in actual_actions:
+            if action_logger:
+                action_logger.log_action(
+                    round_num=total_rounds + 1,
+                    agent_id=action_data['agent_id'],
+                    agent_name=action_data['agent_name'],
+                    action_type=action_data['action_type'],
+                    action_args=action_data['action_args'],
+                )
+                total_actions += 1
+        log_info(f"Focus Group: đã hỏi NPS {surveyed} persona")
+
     # 注意：不关闭环境，保留给Interview使用
     
     if action_logger:
@@ -1584,7 +1593,7 @@ async def main():
         # 并行运行（每个平台使用独立的日志记录器）
         results = await asyncio.gather(
             run_twitter_simulation(config, simulation_dir, twitter_logger, log_manager, args.max_rounds),
-            run_reddit_simulation(config, simulation_dir, reddit_logger, log_manager, args.max_rounds),
+            run_reddit_simulation(config, simulation_dir, reddit_logger, log_manager, args.max_rounds, collect_nps=False),
         )
         twitter_result, reddit_result = results
     

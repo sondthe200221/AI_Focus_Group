@@ -17,6 +17,7 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from enum import Enum
 from queue import Queue
+from focus_group_runtime import local_model_settings, validate_round_count
 
 from ..config import Config
 from ..utils.logger import get_logger
@@ -412,6 +413,10 @@ class SimulationRunner:
             if total_rounds < original_rounds:
                 logger.info(f"轮数已截断: {original_rounds} -> {total_rounds} (max_rounds={max_rounds})")
         
+        # Fail before starting a process or graph updater; never fall back to cloud.
+        validate_round_count(total_rounds)
+        local_model_settings()
+
         state = SimulationRunState(
             simulation_id=simulation_id,
             runner_status=RunnerStatus.STARTING,
@@ -651,6 +656,9 @@ class SimulationRunner:
                         reddit_actions_log, reddit_position, state, "reddit"
                     )
                 
+                # Scripts stay alive for interviews after emitting simulation_end.
+                # Finish the discussion independently of that process lifetime.
+                cls._complete_discussion(state)
                 # 更新状态
                 cls._save_run_state(state)
                 time.sleep(2)
@@ -677,6 +685,7 @@ class SimulationRunner:
                     state = latest_state
 
                 if state.runner_status not in {
+                    RunnerStatus.COMPLETED,
                     RunnerStatus.STOPPED,
                     RunnerStatus.FAILED,
                 }:
@@ -764,6 +773,31 @@ class SimulationRunner:
                 cls._stderr_files.pop(simulation_id, None)
     
     @classmethod
+    def _complete_discussion(cls, state: SimulationRunState):
+        simulation_id = state.simulation_id
+        with cls._finalization_lock(simulation_id):
+            if (state.runner_status != RunnerStatus.RUNNING
+                    or simulation_id in cls._manual_stop_requests
+                    or not cls._check_all_platforms_completed(state)):
+                return
+            state.runner_status = RunnerStatus.STOPPING
+            cls._save_run_state(state)
+            cls._sync_simulation_status(simulation_id, RunnerStatus.STOPPING)
+            try:
+                if cls._graph_memory_enabled.get(simulation_id, False):
+                    ZepGraphMemoryManager.stop_updater(simulation_id)
+                    cls._graph_memory_enabled.pop(simulation_id, None)
+                state.runner_status = RunnerStatus.COMPLETED
+                state.error = None
+            except Exception as error:
+                state.runner_status = RunnerStatus.FAILED
+                state.error = f"Zep ingestion incomplete: {error}"
+                logger.exception("Discussion finalization failed: %s", simulation_id)
+            state.completed_at = datetime.now().isoformat()
+            cls._save_run_state(state)
+            cls._sync_simulation_status(simulation_id, state.runner_status, state.error)
+
+    @classmethod
     def _read_action_log(
         cls, 
         log_path: str, 
@@ -820,10 +854,10 @@ class SimulationRunner:
                                     if all_completed:
                                         # Platform completion is only an input
                                         # signal. The monitor publishes the
-                                        # terminal status after the process has
-                                        # exited and Zep ingestion has drained.
+                                        # terminal status after Zep ingestion
+                                        # drains, keeping interviews available.
                                         logger.info(
-                                            f"所有平台已结束，等待进程与图谱写入完成: "
+                                            f"所有平台已结束，等待图谱写入完成: "
                                             f"{state.simulation_id}"
                                         )
                                 

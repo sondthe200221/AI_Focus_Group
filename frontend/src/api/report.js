@@ -42,6 +42,10 @@ export const getReport = (reportId) => {
   return service.get(`/api/report/${reportId}`)
 }
 
+export const listReports = (simulationId) => {
+  return service.get('/api/report/list', { params: { simulation_id: simulationId, limit: 20 } })
+}
+
 /**
  * 与 Report Agent 对话
  * @param {Object} data - { simulation_id, message, chat_history? }

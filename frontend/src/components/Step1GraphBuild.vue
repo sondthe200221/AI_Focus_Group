@@ -1,8 +1,14 @@
 <template>
   <div class="workbench-panel">
     <div class="scroll-container">
+      <div v-if="error" class="generation-error" role="alert">
+        <strong>Không thể tiếp tục tạo nghiên cứu</strong>
+        <p>{{ error }}</p>
+        <button v-if="canRetry" :disabled="retrying" @click="$emit('retry')">{{ retrying ? 'Đang thử lại…' : 'Thử lại với thông tin đã nhập' }}</button>
+        <button @click="router.push('/')">Về trang chủ</button>
+      </div>
       <!-- Step 01: Ontology -->
-      <div class="step-card" :class="{ 'active': currentPhase === 0, 'completed': currentPhase > 0 }">
+      <div class="step-card" :class="{ 'active': currentPhase === 0 && !error, 'completed': currentPhase > 0 }">
         <div class="card-header">
           <div class="step-info">
             <span class="step-num">01</span>
@@ -10,7 +16,8 @@
           </div>
           <div class="step-status">
             <span v-if="currentPhase > 0" class="badge success">{{ $t('step1.ontologyCompleted') }}</span>
-            <span v-else-if="currentPhase === 0" class="badge processing">{{ $t('step1.ontologyGenerating') }}</span>
+            <span v-else-if="error" class="badge failed">Thất bại</span>
+            <span v-else-if="currentPhase === 0 && ontologyProgress" class="badge processing">{{ $t('step1.ontologyGenerating') }}</span>
             <span v-else class="badge pending">{{ $t('step1.ontologyPending') }}</span>
           </div>
         </div>
@@ -22,7 +29,7 @@
           </p>
 
           <!-- Loading / Progress -->
-          <div v-if="currentPhase === 0 && ontologyProgress" class="progress-section">
+          <div v-if="currentPhase === 0 && ontologyProgress && !error" class="progress-section">
             <div class="spinner-sm"></div>
             <span>{{ ontologyProgress.message || $t('step1.analyzingDocs') }}</span>
           </div>
@@ -201,10 +208,13 @@ const props = defineProps({
   ontologyProgress: Object,
   buildProgress: Object,
   graphData: Object,
+  error: { type: String, default: '' },
+  canRetry: { type: Boolean, default: false },
+  retrying: { type: Boolean, default: false },
   systemLogs: { type: Array, default: () => [] }
 })
 
-defineEmits(['next-step'])
+defineEmits(['next-step', 'retry'])
 
 const selectedOntologyItem = ref(null)
 const logContent = ref(null)
@@ -273,6 +283,10 @@ watch(() => props.systemLogs.length, () => {
 </script>
 
 <style scoped>
+.generation-error { padding: 20px; border: 1px solid #e6aaa1; border-radius: 8px; background: #fff6f3; color: #913a2c; margin-bottom: 20px; font-size: 13px; line-height: 1.7; overflow-wrap: anywhere; }
+.generation-error p { margin: 10px 0; }
+.generation-error button { padding: 8px 12px; border: 1px solid #ca9b90; border-radius: 5px; background: white; color: #793829; margin: 8px 10px 0 0; cursor: pointer; }
+.badge.failed { background: #fff0ec; color: #a53725; }
 .workbench-panel {
   height: 100%;
   background-color: #FAFAFA;

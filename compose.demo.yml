@@ -1,0 +1,46 @@
+services:
+  app:
+    build:
+      context: .
+      args:
+        VITE_DEMO_SOURCE_URL: ${DEMO_SOURCE_URL:-}
+    env_file: .env.demo
+    environment:
+      DEMO_MODE: "1"
+      FLASK_DEBUG: "False"
+      LOCAL_LLM_BASE_URL: ${DEMO_OLLAMA_URL:-http://ollama:11434/v1}
+    ports:
+      - "127.0.0.1:${DEMO_PORT:-8080}:8080"
+    volumes:
+      - demo_uploads:/app/backend/uploads
+    depends_on:
+      - ollama
+    restart: unless-stopped
+
+  ollama:
+    image: ollama/ollama:latest
+    volumes:
+      - ollama_models:/root/.ollama
+    restart: unless-stopped
+
+  https:
+    image: caddy:2
+    profiles: [public]
+    environment:
+      DEMO_DOMAIN: ${DEMO_DOMAIN:-}
+    volumes:
+      - ./Caddyfile.demo:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    ports:
+      - "80:80"
+      - "443:443"
+    depends_on:
+      - app
+    restart: unless-stopped
+
+volumes:
+  demo_uploads:
+  ollama_models:
+  caddy_data:
+  caddy_config:

@@ -218,6 +218,55 @@ def test_chat_json_defaults_to_one_content_attempt():
     assert len(sequence.calls) == 1
 
 
+def test_provider_503_is_retried_without_changing_json_request(monkeypatch):
+    sequence = CompletionSequence(
+        ProviderError(status_code=503, body={"error": {"message": "busy"}}),
+        _response('{"ok": true}'),
+    )
+    delays = []
+    monkeypatch.setattr("app.utils.llm_client.time.sleep", delays.append)
+    result = _client_for(sequence).chat_json([{"role": "user", "content": "JSON"}])
+    assert result == {"ok": True}
+    assert delays == [2]
+    assert sequence.calls[0] == sequence.calls[1]
+
+
+def test_provider_404_is_not_retried(monkeypatch):
+    sequence = CompletionSequence(
+        ProviderError(status_code=404, body={"error": {"message": "missing model"}})
+    )
+    monkeypatch.setattr("app.utils.llm_client.time.sleep", lambda _: pytest.fail("slept"))
+    with pytest.raises(ProviderError):
+        _client_for(sequence).chat_json([{"role": "user", "content": "JSON"}])
+    assert len(sequence.calls) == 1
+
+
+def test_provider_503_stops_after_three_attempts(monkeypatch):
+    sequence = CompletionSequence(*[
+        ProviderError(status_code=503, body={"error": {"message": "busy"}})
+        for _ in range(3)
+    ])
+    delays = []
+    monkeypatch.setattr("app.utils.llm_client.time.sleep", delays.append)
+    with pytest.raises(ProviderError):
+        _client_for(sequence).chat_json([{"role": "user", "content": "JSON"}])
+    assert len(sequence.calls) == 3
+    assert delays == [2, 4]
+
+
+def test_gemini_429_respects_retry_info(monkeypatch):
+    error = RuntimeError("quota")
+    error.status_code = 429
+    error.body = [{"error": {"code": 429, "details": [
+        {"@type": "type.googleapis.com/google.rpc.RetryInfo", "retryDelay": "55s"}
+    ]}}]
+    sequence = CompletionSequence(error, _response('{"ok": true}'))
+    delays = []
+    monkeypatch.setattr("app.utils.llm_client.time.sleep", delays.append)
+    assert _client_for(sequence).chat_json([{"role": "user", "content": "JSON"}]) == {"ok": True}
+    assert delays == [56]
+
+
 @pytest.mark.parametrize("status_code", [400, 401, 429, 500])
 def test_chat_json_does_not_retry_unrelated_provider_errors(status_code):
     provider_error = ProviderError(

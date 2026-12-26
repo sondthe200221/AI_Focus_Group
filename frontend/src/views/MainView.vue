@@ -3,7 +3,7 @@
     <!-- Header -->
     <header class="app-header">
       <div class="header-left">
-        <div class="brand" @click="router.push('/')">MIROFISH</div>
+        <div class="brand" @click="router.push('/')">AI FOCUS GROUP</div>
       </div>
       
       <div class="header-center">
@@ -59,6 +59,10 @@
           :buildProgress="buildProgress"
           :graphData="graphData"
           :systemLogs="systemLogs"
+          :error="error"
+          :canRetry="currentProjectId === 'new'"
+          :retrying="loading"
+          @retry="handleNewProject"
           @next-step="handleNextStep"
         />
         <!-- Step 2: 环境搭建 -->
@@ -192,6 +196,7 @@ const initProject = async () => {
 }
 
 const handleNewProject = async () => {
+  if (loading.value) return
   const pending = getPendingUpload()
   if (!pending.isPending || pending.files.length === 0) {
     error.value = 'No pending files found.'
@@ -200,6 +205,7 @@ const handleNewProject = async () => {
   }
   
   try {
+    error.value = ''
     loading.value = true
     currentPhase.value = 0
     ontologyProgress.value = { message: 'Uploading and analyzing docs...' }
@@ -208,6 +214,7 @@ const handleNewProject = async () => {
     const formData = new FormData()
     pending.files.forEach(f => formData.append('files', f))
     formData.append('simulation_requirement', pending.simulationRequirement)
+    if (pending.projectName) formData.append('project_name', pending.projectName)
     
     const res = await generateOntology(formData)
     if (res.success) {
@@ -227,6 +234,7 @@ const handleNewProject = async () => {
     error.value = err.message
     addLog(`Exception in handleNewProject: ${err.message}`)
   } finally {
+    ontologyProgress.value = null
     loading.value = false
   }
 }

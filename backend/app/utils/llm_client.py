@@ -5,7 +5,9 @@ LLM客户端封装
 
 import json
 import logging
+import math
 import re
+import time
 from typing import Optional, Dict, Any, List
 from openai import OpenAI
 
@@ -64,6 +66,28 @@ def _is_response_format_unsupported(error: Exception) -> bool:
     )
 
 
+def _provider_details(error: Exception) -> Dict[str, Any]:
+    body = getattr(error, "body", None)
+    if isinstance(body, list):
+        body = next((item for item in body if isinstance(item, dict)), {})
+    if not isinstance(body, dict):
+        return {}
+    details = body.get("error", body)
+    return details if isinstance(details, dict) else {}
+
+
+def _retry_after_seconds(error: Exception) -> Optional[int]:
+    if getattr(error, "status_code", None) != 429:
+        return None
+    for detail in _provider_details(error).get("details", []):
+        if not isinstance(detail, dict) or not str(detail.get("@type", "")).endswith("RetryInfo"):
+            continue
+        match = re.fullmatch(r"(\d+(?:\.\d+)?)s", str(detail.get("retryDelay", "")))
+        if match:
+            return min(120, max(1, math.ceil(float(match.group(1))) + 1))
+    return None
+
+
 def _clean_chat_text(content: str) -> str:
     """Remove common reasoning wrappers and an outer Markdown JSON fence."""
 
@@ -106,7 +130,9 @@ class LLMClient:
         
         self.client = OpenAI(
             api_key=self.api_key,
-            base_url=self.base_url
+            base_url=self.base_url,
+            # Keep transient retries visible and bounded in _create_completion.
+            max_retries=0,
         )
 
     def _create_completion(
@@ -119,14 +145,28 @@ class LLMClient:
     ) -> Any:
         """Send one raw Chat Completions request through the compatibility layer."""
 
-        return create_chat_completion(
-            self.client,
-            model=self.model,
-            messages=messages,
-            temperature=temperature,
-            max_tokens=max_tokens,
-            response_format=response_format,
-        )
+        for attempt in range(3):
+            try:
+                return create_chat_completion(
+                    self.client,
+                    model=self.model,
+                    messages=messages,
+                    temperature=temperature,
+                    max_tokens=max_tokens,
+                    response_format=response_format,
+                )
+            except Exception as error:
+                status = getattr(error, "status_code", None)
+                error_code = _provider_details(error).get("code")
+                if (status not in {429, 500, 502, 503, 504}
+                        or error_code == "invalid_request" or attempt == 2):
+                    raise
+                delay = _retry_after_seconds(error) or 2 ** (attempt + 1)
+                logger.warning(
+                    "LLM provider temporarily unavailable (HTTP %s); retry %s/2 in %ss",
+                    status, attempt + 1, delay,
+                )
+                time.sleep(delay)
     
     def chat(
         self,

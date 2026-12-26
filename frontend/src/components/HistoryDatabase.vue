@@ -13,7 +13,7 @@
     <!-- 标题区域 -->
     <div class="section-header">
       <div class="section-line"></div>
-      <span class="section-title">{{ $t('history.title') }}</span>
+      <span class="section-title">{{ title || $t('history.title') }}</span>
       <div class="section-line"></div>
     </div>
 
@@ -199,6 +199,7 @@ import { getSimulationHistory } from '../api/simulation'
 const router = useRouter()
 const route = useRoute()
 const { t } = useI18n()
+defineProps({ title: { type: String, default: '' } })
 
 // 状态
 const projects = ref([])

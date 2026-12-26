@@ -1,4 +1,8 @@
 {
+  "vi": {
+    "label": "Tiếng Việt",
+    "llmInstruction": "Hãy trả lời bằng tiếng Việt."
+  },
   "zh": {
     "label": "中文",
     "llmInstruction": "请使用中文回答。"

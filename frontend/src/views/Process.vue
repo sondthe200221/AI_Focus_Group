@@ -2,12 +2,12 @@
   <div class="process-page">
     <!-- 顶部导航栏 -->
     <nav class="navbar">
-      <div class="nav-brand" @click="goHome">MIROFISH</div>
+      <div class="nav-brand" @click="goHome">AI FOCUS GROUP</div>
       
       <!-- 中间步骤指示器 -->
       <div class="nav-center">
         <div class="step-badge">STEP 01</div>
-        <div class="step-name">图谱构建</div>
+      <div class="step-name">Xây dựng đồ thị</div>
       </div>
 
       <div class="nav-status">
@@ -23,13 +23,13 @@
         <div class="panel-header">
           <div class="header-left">
             <span class="header-deco">◆</span>
-            <span class="header-title">实时知识图谱</span>
+          <span class="header-title">Đồ thị tri thức</span>
           </div>
           <div class="header-right">
             <template v-if="graphData">
-              <span class="stat-item">{{ graphData.node_count || graphData.nodes?.length || 0 }} 节点</span>
+          <span class="stat-item">{{ graphData.node_count || graphData.nodes?.length || 0 }} nút</span>
               <span class="stat-divider">|</span>
-              <span class="stat-item">{{ graphData.edge_count || graphData.edges?.length || 0 }} 关系</span>
+          <span class="stat-item">{{ graphData.edge_count || graphData.edges?.length || 0 }} liên kết</span>
               <span class="stat-divider">|</span>
             </template>
             <div class="action-buttons">
@@ -503,7 +503,7 @@ const formatDate = (dateStr) => {
   if (!dateStr) return '-'
   try {
     const date = new Date(dateStr)
-    return date.toLocaleString('zh-CN', {
+    return date.toLocaleString('vi-VN', {
       year: 'numeric',
       month: 'short',
       day: 'numeric',
@@ -585,6 +585,7 @@ const handleNewProject = async () => {
       formDataObj.append('files', file)
     })
     formDataObj.append('simulation_requirement', pending.simulationRequirement)
+    if (pending.projectName) formDataObj.append('project_name', pending.projectName)
     
     // 调用本体生成 API
     const response = await generateOntology(formDataObj)

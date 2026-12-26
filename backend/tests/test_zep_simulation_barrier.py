@@ -279,7 +279,7 @@ def test_monitor_start_failure_terminates_the_spawned_process(monkeypatch, tmp_p
     (sim_dir / "simulation_config.json").write_text(
         json.dumps({
             "time_config": {
-                "total_simulation_hours": 1,
+                "total_simulation_hours": 3,
                 "minutes_per_round": 60,
             }
         }),
@@ -482,3 +482,24 @@ def test_shutdown_drain_failure_remains_failed_and_retryable(monkeypatch):
         SimulationRunner._cleanup_done = False
         SimulationRunner._graph_memory_enabled.pop(simulation_id, None)
         SimulationRunner._manual_stop_requests.discard(simulation_id)
+
+@pytest.mark.parametrize('drain_fails', [False, True])
+def test_discussion_completes_before_interview_process_exits(monkeypatch, drain_fails):
+    state = SimulationRunState(simulation_id='sim-idle', runner_status=RunnerStatus.RUNNING,
+                               twitter_completed=True, reddit_completed=True)
+    saved = []
+    monkeypatch.setattr(SimulationRunner, '_check_all_platforms_completed', classmethod(lambda cls, s: True))
+    monkeypatch.setattr(SimulationRunner, '_save_run_state', classmethod(lambda cls, s: saved.append(s.runner_status)))
+    monkeypatch.setattr(SimulationRunner, '_sync_simulation_status', classmethod(lambda cls, *args: None))
+    monkeypatch.setattr(SimulationRunner, '_graph_memory_enabled', {'sim-idle': True})
+    def drain(cls, simulation_id):
+        assert state.runner_status == RunnerStatus.STOPPING
+        assert RunnerStatus.COMPLETED not in saved
+        if drain_fails:
+            raise RuntimeError('pending episodes')
+    monkeypatch.setattr(runner_module.ZepGraphMemoryManager, 'stop_updater', classmethod(drain))
+    SimulationRunner._complete_discussion(state)
+    assert state.runner_status == (RunnerStatus.FAILED if drain_fails else RunnerStatus.COMPLETED)
+    assert state.completed_at
+    SimulationRunner._complete_discussion(state)
+    assert len(saved) == 2

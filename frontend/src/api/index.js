@@ -3,7 +3,7 @@ import i18n from '../i18n'
 
 // 创建axios实例
 const service = axios.create({
-  baseURL: import.meta.env.VITE_API_BASE_URL || 'http://localhost:5001',
+  baseURL: import.meta.env.VITE_API_BASE_URL || '',
   timeout: 300000, // 5分钟超时（本体生成可能需要较长时间）
   headers: {
     'Content-Type': 'application/json'
@@ -14,6 +14,9 @@ const service = axios.create({
 service.interceptors.request.use(
   config => {
     config.headers['Accept-Language'] = i18n.global.locale.value
+    if (import.meta.env.VITE_DEMO_MODE === 'true') {
+      config.headers['X-Demo-Request'] = '1'
+    }
     return config
   },
   error => {
@@ -47,6 +50,7 @@ service.interceptors.response.use(
     // 处理网络错误
     if (error.message === 'Network Error') {
       console.error('Network error - please check your connection')
+      error.message = 'Không kết nối được backend. Hãy kiểm tra tiến trình npm run backend và thử lại.'
     }
 
     // Axios rejects non-2xx responses before the success interceptor can

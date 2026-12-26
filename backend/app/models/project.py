@@ -306,6 +306,20 @@ class ProjectManager:
             return f.read()
     
     @classmethod
+    def save_market_documents(cls, project_id: str, documents: list) -> None:
+        path = os.path.join(cls._get_project_dir(project_id), 'market_documents.json')
+        with open(path, 'w', encoding='utf-8') as handle:
+            json.dump(documents, handle, ensure_ascii=False, indent=2)
+
+    @classmethod
+    def get_market_documents(cls, project_id: str) -> list:
+        path = os.path.join(cls._get_project_dir(project_id), 'market_documents.json')
+        if not os.path.isfile(path):
+            return []
+        with open(path, encoding='utf-8') as handle:
+            return json.load(handle)
+
+    @classmethod
     def get_project_files(cls, project_id: str) -> List[str]:
         """获取项目的所有文件路径"""
         files_dir = cls._get_project_files_dir(project_id)

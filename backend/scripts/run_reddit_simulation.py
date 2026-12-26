@@ -36,6 +36,10 @@ _project_root = os.path.abspath(os.path.join(_backend_dir, '..'))
 sys.path.insert(0, _scripts_dir)
 sys.path.insert(0, _backend_dir)
 
+from focus_group_runtime import (
+    create_local_model, run_discussion_round, run_nps_survey, stage_for_round, validate_round_count,
+)
+
 # 加载项目根目录的 .env 文件（包含 LLM_API_KEY 等配置）
 from dotenv import load_dotenv
 _env_file = os.path.join(_project_root, '.env')
@@ -432,40 +436,9 @@ class RedditSimulationRunner:
         return os.path.join(self.simulation_dir, "reddit_simulation.db")
     
     def _create_model(self):
-        """
-        创建LLM模型
-        
-        统一使用项目根目录 .env 文件中的配置（优先级最高）：
-        - LLM_API_KEY: API密钥
-        - LLM_BASE_URL: API基础URL
-        - LLM_MODEL_NAME: 模型名称
-        """
-        # 优先从 .env 读取配置
-        llm_api_key = os.environ.get("LLM_API_KEY", "")
-        llm_base_url = os.environ.get("LLM_BASE_URL", "")
-        llm_model = os.environ.get("LLM_MODEL_NAME", "")
-        
-        # 如果 .env 中没有，则使用 config 作为备用
-        if not llm_model:
-            llm_model = self.config.get("llm_model", "gpt-4o-mini")
-        
-        # 设置 camel-ai 所需的环境变量
-        if llm_api_key:
-            os.environ["OPENAI_API_KEY"] = llm_api_key
-        
-        if not os.environ.get("OPENAI_API_KEY"):
-            raise ValueError("缺少 API Key 配置，请在项目根目录 .env 文件中设置 LLM_API_KEY")
-        
-        if llm_base_url:
-            os.environ["OPENAI_API_BASE_URL"] = llm_base_url
-        
-        print(f"LLM配置: model={llm_model}, base_url={llm_base_url[:40] if llm_base_url else '默认'}...")
-        
-        return ModelFactory.create(
-            model_platform=ModelPlatformType.OPENAI,
-            model_type=llm_model,
-        )
-    
+        """Use only LOCAL_LLM_* for participant discussion and interviews."""
+        return create_local_model()
+
     def _get_active_agents_for_round(
         self, 
         env, 
@@ -554,6 +527,7 @@ class RedditSimulationRunner:
         print(f"  - Agent数量: {len(self.config.get('agent_configs', []))}")
         
         print("\n初始化LLM模型...")
+        validate_round_count(total_rounds)
         model = self._create_model()
         
         print("加载Agent Profile...")
@@ -624,23 +598,24 @@ class RedditSimulationRunner:
         start_time = datetime.now()
         
         for round_num in range(total_rounds):
+            if _shutdown_event and _shutdown_event.is_set():
+                break
             simulated_minutes = round_num * minutes_per_round
             simulated_hour = (simulated_minutes // 60) % 24
             simulated_day = simulated_minutes // (60 * 24) + 1
             
-            active_agents = self._get_active_agents_for_round(
-                self.env, simulated_hour, round_num
-            )
+            active_agents = list(self.env.agent_graph.get_agents())
+            stage_id, stage_title, _ = stage_for_round(round_num, total_rounds)
+            print(f"Focus Group [{stage_id}]: {stage_title}")
             
             if not active_agents:
-                continue
+                raise ValueError("Focus Group requires at least one participant")
             
-            actions = {
-                agent: LLMAction()
-                for _, agent in active_agents
-            }
-            
-            await self.env.step(actions)
+            await run_discussion_round(
+                self.env, self.config, round_num, total_rounds,
+                should_stop=lambda: bool(_shutdown_event and _shutdown_event.is_set()),
+                on_turn=lambda metric: print(f"FOCUS_GROUP_METRIC {json.dumps(metric, ensure_ascii=False)}"),
+            )
             
             if (round_num + 1) % 10 == 0 or round_num == 0:
                 elapsed = (datetime.now() - start_time).total_seconds()
@@ -650,6 +625,14 @@ class RedditSimulationRunner:
                       f"- {len(active_agents)} agents active "
                       f"- elapsed: {elapsed:.1f}s")
         
+        if not (_shutdown_event and _shutdown_event.is_set()):
+            print("Focus Group: hỏi NPS riêng từng persona sau thảo luận")
+            surveyed = await run_nps_survey(
+                self.env, self.config,
+                should_stop=lambda: bool(_shutdown_event and _shutdown_event.is_set()),
+            )
+            print(f"Focus Group: đã hỏi NPS {surveyed} persona")
+
         total_elapsed = (datetime.now() - start_time).total_seconds()
         print(f"\n模拟循环完成!")
         print(f"  - 总耗时: {total_elapsed:.1f}秒")

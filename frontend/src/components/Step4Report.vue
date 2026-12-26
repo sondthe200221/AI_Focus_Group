@@ -1,10 +1,23 @@
 <template>
-  <div class="report-panel">
+  <div class="report-panel" :class="{ 'has-focus-results': focusReport, 'show-workflow': showWorkflow }">
     <!-- Main Split Layout -->
     <div class="main-split-layout">
       <!-- LEFT PANEL: Report Style -->
       <div class="left-panel report-style" ref="leftPanel">
-        <div v-if="reportOutline" class="report-content-wrapper">
+        <div v-if="reportLoadError" class="report-load-error" role="alert">
+          <p>{{ reportLoadError }}</p><button @click="fetchReportData">Thử tải lại</button>
+        </div>
+        <div v-if="reportFailure" class="report-load-error" role="alert">
+          <p>Không thể tạo báo cáo: {{ reportFailure }}</p>
+          <button v-if="completedReportId" @click="router.push({ name: 'Report', params: { reportId: completedReportId } })">Mở báo cáo đã hoàn tất</button>
+          <button v-else-if="reportSimulationId" :disabled="retryingReport" @click="retryReport">{{ retryingReport ? 'Đang bắt đầu…' : 'Tạo lại báo cáo' }}</button>
+        </div>
+        <template v-if="focusReport">
+          <div class="result-actions"><span>Báo cáo Focus Group</span><div><RouterLink to="/evaluation">Đánh giá hệ thống ↗</RouterLink><button @click="showWorkflow = !showWorkflow">{{ showWorkflow ? 'Ẩn tiến trình' : 'Xem tiến trình' }}</button></div></div>
+          <FocusGroupResults :report="focusReport" />
+        </template>
+        <div v-if="reportOutline && !focusReport" class="report-content-wrapper">
+          <p v-if="isComplete" class="legacy-report-note">Báo cáo này chưa có dữ liệu biểu đồ. Hãy tạo lại báo cáo để xem kết quả Focus Group mới.</p>
           <!-- Report Header -->
           <div class="report-header-block">
             <div class="report-meta">
@@ -66,18 +79,18 @@
         </div>
 
         <!-- Waiting State -->
-        <div v-if="!reportOutline" class="waiting-placeholder">
+        <div v-if="!reportOutline && !focusReport && !reportFailure && !reportLoadError" class="waiting-placeholder">
           <div class="waiting-animation">
             <div class="waiting-ring"></div>
             <div class="waiting-ring"></div>
             <div class="waiting-ring"></div>
           </div>
-          <span class="waiting-text">Waiting for Report Agent...</span>
+          <span class="waiting-text">Đang tổng hợp kết quả Focus Group…</span>
         </div>
       </div>
 
       <!-- RIGHT PANEL: Workflow Timeline -->
-      <div class="right-panel" ref="rightPanel">
+      <div class="right-panel" ref="rightPanel" v-show="!focusReport || showWorkflow">
         <div class="panel-header" :class="`panel-header--${activeStep.status}`" v-if="!isComplete">
           <span class="header-dot" v-if="activeStep.status === 'active'"></span>
           <span class="header-index mono">{{ activeStep.noLabel }}</span>
@@ -375,7 +388,7 @@
     </div>
 
     <!-- Bottom Console Logs -->
-    <div class="console-logs">
+    <div class="console-logs" v-show="!focusReport || showWorkflow">
       <div class="log-header">
         <span class="log-title">CONSOLE OUTPUT</span>
         <span class="log-id">{{ reportId || 'NO_REPORT' }}</span>
@@ -393,7 +406,8 @@
 import { ref, computed, watch, onMounted, onUnmounted, nextTick, h, reactive } from 'vue'
 import { useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
-import { getAgentLog, getConsoleLog } from '../api/report'
+import { generateReport, getAgentLog, getConsoleLog, getReport, listReports } from '../api/report'
+import FocusGroupResults from './FocusGroupResults.vue'
 
 const router = useRouter()
 const { t } = useI18n()
@@ -425,6 +439,47 @@ const expandedContent = ref(new Set())
 const expandedLogs = ref(new Set())
 const collapsedSections = ref(new Set())
 const isComplete = ref(false)
+const focusReport = ref(null)
+const showWorkflow = ref(false)
+const reportLoadError = ref('')
+const reportFailure = ref('')
+const retryingReport = ref(false)
+const reportSimulationId = ref(props.simulationId || null)
+const completedReportId = ref(null)
+
+const findCompletedReport = async (simulationId, failedReportId) => {
+  try {
+    const response = await listReports(simulationId)
+    completedReportId.value = response.data?.find(
+      report => report.status === 'completed' && report.report_id !== failedReportId
+    )?.report_id || null
+  } catch {
+    completedReportId.value = null
+  }
+}
+
+const displayReportFailure = error => {
+  if (!error) return 'Vui lòng thử tạo lại báo cáo.'
+  if (/\b429\b|RESOURCE_EXHAUSTED|quota exceeded/i.test(error)) {
+    return 'Gemini đang giới hạn số token đầu vào. Hãy thử tạo lại báo cáo sau ít phút.'
+  }
+  if (/\b50[0234]\b/.test(error)) return 'Gemini tạm thời không khả dụng. Hãy thử lại sau ít phút.'
+  return error.length > 300 ? 'Đã xảy ra lỗi khi tạo báo cáo. Hãy xem log backend.' : error
+}
+
+const retryReport = async () => {
+  if (!reportSimulationId.value || retryingReport.value) return
+  retryingReport.value = true
+  try {
+    const response = await generateReport({ simulation_id: reportSimulationId.value, force_regenerate: true })
+    if (!response.success || !response.data?.report_id) throw new Error(response.error || 'Không khởi tạo được báo cáo.')
+    await router.push({ name: 'Report', params: { reportId: response.data.report_id } })
+  } catch (error) {
+    reportFailure.value = displayReportFailure(error.message || '')
+  } finally {
+    retryingReport.value = false
+  }
+}
 const startTime = ref(null)
 const leftPanel = ref(null)
 const rightPanel = ref(null)
@@ -2020,6 +2075,44 @@ const getLogLevelClass = (log) => {
 // Polling
 let agentLogTimer = null
 let consoleLogTimer = null
+let reportTimer = null
+let reportFetchPending = false
+
+const fetchReportData = async () => {
+  if (!props.reportId || reportFetchPending) return
+  const requestedId = props.reportId
+  reportFetchPending = true
+  try {
+    const response = await getReport(requestedId)
+    if (requestedId !== props.reportId) return
+    if (!response.success || !response.data) throw new Error('Không có dữ liệu báo cáo.')
+    reportLoadError.value = ''
+    const report = response.data
+    reportSimulationId.value = report.simulation_id || props.simulationId || null
+    if (report.outline) {
+      reportOutline.value = report.outline
+      report.outline.sections?.forEach((section, index) => {
+        if (section.content) generatedSections.value[index + 1] = section.content
+      })
+    }
+    if (report.status === 'completed') {
+      focusReport.value = report.json_report || null
+      isComplete.value = true
+      currentSectionIndex.value = null
+      emit('update-status', 'completed')
+      stopPolling()
+    } else if (report.status === 'failed') {
+      reportFailure.value = displayReportFailure(report.error)
+      if (reportSimulationId.value) await findCompletedReport(reportSimulationId.value, requestedId)
+      emit('update-status', 'error')
+      stopPolling()
+    }
+  } catch (error) {
+    if (requestedId === props.reportId) reportLoadError.value = error.message || 'Không thể tải kết quả.'
+  } finally {
+    reportFetchPending = false
+  }
+}
 
 const fetchAgentLog = async () => {
   if (!props.reportId) return
@@ -2053,10 +2146,9 @@ const fetchAgentLog = async () => {
           }
           
           if (log.action === 'report_complete') {
-            isComplete.value = true
-            currentSectionIndex.value = null  // 确保清除 loading 状态
-            emit('update-status', 'completed')
-            stopPolling()
+            // The completion log can arrive before JSON has been persisted.
+            // Only the report API determines completion and stops polling.
+            fetchReportData()
             // 滚动逻辑统一在循环结束后的 nextTick 中处理
           }
           
@@ -2155,16 +2247,22 @@ const fetchConsoleLog = async () => {
 }
 
 const startPolling = () => {
-  if (agentLogTimer || consoleLogTimer) return
+  if (agentLogTimer || consoleLogTimer || reportTimer) return
   
   fetchAgentLog()
   fetchConsoleLog()
+  fetchReportData()
   
   agentLogTimer = setInterval(fetchAgentLog, 2000)
   consoleLogTimer = setInterval(fetchConsoleLog, 1500)
+  reportTimer = setInterval(fetchReportData, 2000)
 }
 
 const stopPolling = () => {
+  if (reportTimer) {
+    clearInterval(reportTimer)
+    reportTimer = null
+  }
   if (agentLogTimer) {
     clearInterval(agentLogTimer)
     agentLogTimer = null
@@ -2188,6 +2286,13 @@ onUnmounted(() => {
 })
 
 watch(() => props.reportId, (newId) => {
+  stopPolling()
+  focusReport.value = null
+  reportLoadError.value = ''
+  reportFailure.value = ''
+  completedReportId.value = null
+  reportSimulationId.value = props.simulationId || null
+  showWorkflow.value = false
   if (newId) {
     agentLogs.value = []
     consoleLogs.value = []
@@ -2208,6 +2313,22 @@ watch(() => props.reportId, (newId) => {
 </script>
 
 <style scoped>
+.result-actions { display: flex; justify-content: space-between; gap: 16px; margin-bottom: 24px; color: #66755e; font-size: 12px; }
+.result-actions > div { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.result-actions a { color: #3f5939; text-decoration: none; }
+.result-actions a:hover { text-decoration: underline; }
+.result-actions button, .report-load-error button { border: 1px solid #d4decd; border-radius: 5px; background: white; padding: 7px 10px; color: #3f5939; cursor: pointer; }
+.report-load-error { border: 1px solid #ebc3b9; padding: 18px; margin-bottom: 24px; font-size: 13px; color: #963b2d; line-height: 1.7; }
+.report-load-error button { margin-top: 12px; }
+.legacy-report-note { font-size: 12px; color: #6a755f; line-height: 1.8; padding: 16px; background: #f4f6ef; margin-bottom: 20px; }
+.report-panel.has-focus-results .left-panel.report-style { width: 100%; min-width: 0; container-type: inline-size; }
+.report-panel.has-focus-results.show-workflow .left-panel.report-style { width: 65%; }
+.report-panel.has-focus-results.show-workflow .right-panel { min-width: 250px; }
+@media (max-width: 800px) {
+  .report-panel .main-split-layout { flex-direction: column; overflow-y: auto; }
+  .report-panel .left-panel.report-style, .report-panel.has-focus-results.show-workflow .left-panel.report-style { width: 100%; min-width: 0; padding: 24px 18px; overflow-y: visible; flex: none; }
+  .report-panel .right-panel { flex: none; min-height: 280px; overflow-y: visible; }
+}
 .report-panel {
   height: 100%;
   display: flex;

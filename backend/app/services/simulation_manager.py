@@ -16,6 +16,12 @@ from ..config import Config
 from ..utils.logger import get_logger
 from .zep_entity_reader import ZepEntityReader, FilteredEntities
 from .oasis_profile_generator import OasisProfileGenerator, OasisAgentProfile
+from .persona_service import PersonaService
+from .market_context import market_provenance
+from ..models.project import ProjectManager
+from .focus_group_setup import (
+    DEFAULT_PERSONA_COUNT, focus_group_parameters, parse_product_brief, persona_profiles,
+)
 from .simulation_config_generator import SimulationConfigGenerator, SimulationParameters
 from ..utils.locale import t
 
@@ -286,6 +292,13 @@ class SimulationManager:
             self._save_simulation_state(state)
             
             sim_dir = self._get_simulation_dir(simulation_id)
+            product_brief = parse_product_brief(document_text, simulation_requirement)
+            market_documents = []
+            provenance = {"mode": "brief_only", "sources": [], "grounding": [], "trained_model": False}
+            if product_brief and "market_reports" in product_brief:
+                market_documents = ProjectManager.get_market_documents(state.project_id)
+                if not market_documents:
+                    raise ValueError("Thiếu nội dung báo cáo thị trường. Hãy tải lại báo cáo từ trang chủ.")
             
             # ========== 阶段1: 读取并过滤实体 ==========
             if progress_callback:
@@ -302,25 +315,25 @@ class SimulationManager:
                 enrich_with_edges=True
             )
             
-            state.entities_count = filtered.filtered_count
-            state.entity_types = list(filtered.entity_types)
+            state.entities_count = DEFAULT_PERSONA_COUNT if product_brief else filtered.filtered_count
+            state.entity_types = ["FocusGroupPersona"] if product_brief else list(filtered.entity_types)
             
             if progress_callback:
                 progress_callback(
                     "reading", 100,
-                    t('progress.readingComplete', count=filtered.filtered_count),
-                    current=filtered.filtered_count,
-                    total=filtered.filtered_count
+                    t('progress.readingComplete', count=state.entities_count),
+                    current=state.entities_count,
+                    total=state.entities_count
                 )
             
-            if filtered.filtered_count == 0:
+            if filtered.filtered_count == 0 and not product_brief:
                 state.status = SimulationStatus.FAILED
                 state.error = "没有找到符合条件的实体，请检查图谱是否正确构建"
                 self._save_simulation_state(state)
                 raise ValueError(state.error)
             
             # ========== 阶段2: 生成Agent Profile ==========
-            total_entities = len(filtered.entities)
+            total_entities = DEFAULT_PERSONA_COUNT if product_brief else len(filtered.entities)
             
             if progress_callback:
                 progress_callback(
@@ -354,15 +367,30 @@ class SimulationManager:
                 realtime_output_path = os.path.join(sim_dir, "twitter_profiles.csv")
                 realtime_platform = "twitter"
             
-            profiles = generator.generate_profiles_from_entities(
-                entities=filtered.entities,
-                use_llm=use_llm_for_profiles,
-                progress_callback=profile_progress,
-                graph_id=state.graph_id,  # 传入graph_id用于Zep检索
-                parallel_count=parallel_profile_count,  # 并行生成数量
-                realtime_output_path=realtime_output_path,  # 实时保存路径
-                output_platform=realtime_platform  # 输出格式
-            )
+            if product_brief:
+                generated = PersonaService().generate_personas(
+                    product_description=product_brief["product_description"],
+                    target_customers=product_brief["target_customers"],
+                    count=DEFAULT_PERSONA_COUNT,
+                    **({"market_documents": market_documents} if market_documents else {}),
+                )
+                profiles = persona_profiles(generated["personas"])
+                if market_documents:
+                    provenance = market_provenance(market_documents, generated["grounding"])
+                with open(os.path.join(sim_dir, "persona_generation.json"), 'w', encoding='utf-8') as handle:
+                    json.dump({"schema_version": "1.0", "personas": generated["personas"],
+                               "provenance": provenance}, handle, ensure_ascii=False, indent=2)
+                profile_progress(len(profiles), len(profiles), "Focus Group personas ready")
+            else:
+                profiles = generator.generate_profiles_from_entities(
+                    entities=filtered.entities,
+                    use_llm=use_llm_for_profiles,
+                    progress_callback=profile_progress,
+                    graph_id=state.graph_id,  # 传入graph_id用于Zep检索
+                    parallel_count=parallel_profile_count,  # 并行生成数量
+                    realtime_output_path=realtime_output_path,  # 实时保存路径
+                    output_platform=realtime_platform  # 输出格式
+                )
             
             state.profiles_count = len(profiles)
             state.profiles_generated = len(profiles) > 0
@@ -410,7 +438,7 @@ class SimulationManager:
                     total=3
                 )
             
-            config_generator = SimulationConfigGenerator()
+            config_generator = None if product_brief else SimulationConfigGenerator()
             
             if progress_callback:
                 progress_callback(
@@ -420,16 +448,19 @@ class SimulationManager:
                     total=3
                 )
             
-            sim_params = config_generator.generate_config(
-                simulation_id=simulation_id,
-                project_id=state.project_id,
-                graph_id=state.graph_id,
-                simulation_requirement=simulation_requirement,
-                document_text=document_text,
-                entities=filtered.entities,
-                enable_twitter=state.enable_twitter,
-                enable_reddit=state.enable_reddit
-            )
+            if product_brief:
+                sim_params = focus_group_parameters(state, simulation_requirement, profiles)
+            else:
+                sim_params = config_generator.generate_config(
+                    simulation_id=simulation_id,
+                    project_id=state.project_id,
+                    graph_id=state.graph_id,
+                    simulation_requirement=simulation_requirement,
+                    document_text=document_text,
+                    entities=filtered.entities,
+                    enable_twitter=state.enable_twitter,
+                    enable_reddit=state.enable_reddit
+                )
             
             if progress_callback:
                 progress_callback(
@@ -442,7 +473,18 @@ class SimulationManager:
             # 保存配置文件
             config_path = os.path.join(sim_dir, "simulation_config.json")
             with open(config_path, 'w', encoding='utf-8') as f:
-                f.write(sim_params.to_json())
+                config_data = sim_params.to_dict()
+                if product_brief:
+                    config_data.update(product_brief)
+                    config_data["market_context"] = provenance
+                    config_data["focus_group"] = {
+                        "persona_count": len(profiles),
+                        "stages": 3,
+                        "planned_statements_per_room": (
+                            len(profiles) * sim_params.time_config.total_simulation_hours
+                        ),
+                    }
+                json.dump(config_data, f, ensure_ascii=False, indent=2)
             
             state.config_generated = True
             state.config_reasoning = sim_params.generation_reasoning

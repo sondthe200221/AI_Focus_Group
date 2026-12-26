@@ -3,7 +3,7 @@
     <!-- Header -->
     <header class="app-header">
       <div class="header-left">
-        <div class="brand" @click="router.push('/')">MIROFISH</div>
+        <button class="brand" @click="router.push('/')">AI FOCUS GROUP</button>
       </div>
       
       <div class="header-center">
@@ -15,17 +15,15 @@
             :class="{ active: viewMode === mode }"
             @click="viewMode = mode"
           >
-            {{ { graph: $t('main.layoutGraph'), split: $t('main.layoutSplit'), workbench: $t('main.layoutWorkbench') }[mode] }}
+            {{ { graph: 'Đồ thị', split: 'Chia đôi', workbench: 'Kết quả' }[mode] }}
           </button>
         </div>
       </div>
 
       <div class="header-right">
-        <LanguageSwitcher />
-        <div class="step-divider"></div>
         <div class="workflow-step">
-          <span class="step-num">Step 4/5</span>
-          <span class="step-name">{{ $tm('main.stepNames')[3] }}</span>
+          <span class="step-num">04 / 05</span>
+          <span class="step-name">Báo cáo</span>
         </div>
         <div class="step-divider"></div>
         <span class="status-indicator" :class="statusClass">
@@ -72,7 +70,6 @@ import Step4Report from '../components/Step4Report.vue'
 import { getProject, getGraphData } from '../api/graph'
 import { getSimulation } from '../api/simulation'
 import { getReport } from '../api/report'
-import LanguageSwitcher from '../components/LanguageSwitcher.vue'
 
 const route = useRoute()
 const router = useRouter()
@@ -114,9 +111,9 @@ const statusClass = computed(() => {
 })
 
 const statusText = computed(() => {
-  if (currentStatus.value === 'error') return 'Error'
-  if (currentStatus.value === 'completed') return 'Completed'
-  return 'Generating'
+  if (currentStatus.value === 'error') return 'Có lỗi'
+  if (currentStatus.value === 'completed') return 'Hoàn thành'
+  return 'Đang tổng hợp'
 })
 
 // --- Helpers ---
@@ -247,6 +244,8 @@ onMounted(() => {
 }
 
 .brand {
+  border: 0;
+  background: transparent;
   font-family: 'JetBrains Mono', monospace;
   font-weight: 800;
   font-size: 18px;
@@ -349,5 +348,16 @@ onMounted(() => {
 
 .panel-wrapper.left {
   border-right: 1px solid #EAEAEA;
+}
+@media (max-width: 1000px) {
+  .workflow-step, .step-divider { display: none; }
+}
+@media (max-width: 600px) {
+  .app-header { height: auto; min-height: 94px; flex-shrink: 0; flex-wrap: wrap; padding: 14px 18px 10px; gap: 12px; }
+  .brand { font-size: 14px; letter-spacing: .03em; }
+  .header-center { position: static; transform: none; order: 3; flex-basis: 100%; }
+  .view-switcher { justify-content: center; }
+  .switch-btn { flex: 1; white-space: nowrap; }
+  .status-indicator { font-size: 11px; }
 }
 </style>

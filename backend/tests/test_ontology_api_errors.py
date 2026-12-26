@@ -46,6 +46,52 @@ def test_ontology_api_returns_safe_truncation_error_and_failed_project(
     assert project.error == response.json["error"]
 
 
+def test_ontology_404_explains_configuration_fix(tmp_path, monkeypatch):
+    class ProviderError(RuntimeError):
+        status_code = 404
+
+    class FailingGenerator:
+        def generate(self, **kwargs):
+            raise ProviderError("SECRET-PROVIDER-BODY")
+
+    monkeypatch.setattr(ProjectManager, "PROJECTS_DIR", str(tmp_path))
+    monkeypatch.setattr(graph_api, "OntologyGenerator", FailingGenerator)
+    app = create_app()
+    app.config.update(TESTING=True)
+    response = _post_ontology(app.test_client())
+
+    assert response.status_code == 502
+    assert "HTTP 404" in response.json["error"]
+    assert "LLM_MODEL_NAME" in response.json["error"]
+    assert "LLM_BASE_URL" in response.json["error"]
+    assert "restart the backend" in response.json["error"]
+    assert "SECRET-PROVIDER-BODY" not in response.get_data(as_text=True)
+
+
+def test_ontology_503_offers_safe_retry_message(tmp_path, monkeypatch):
+    class ProviderError(RuntimeError):
+        status_code = 503
+
+    class FailingGenerator:
+        def generate(self, **kwargs):
+            raise ProviderError("SECRET-PROVIDER-BODY")
+
+    monkeypatch.setattr(ProjectManager, "PROJECTS_DIR", str(tmp_path))
+    monkeypatch.setattr(graph_api, "OntologyGenerator", FailingGenerator)
+    app = create_app()
+    app.config.update(TESTING=True)
+    response = _post_ontology(app.test_client())
+    assert response.status_code == 502
+    assert "HTTP 503" in response.json["error"]
+    assert "thử lại" in response.json["error"]
+    assert "SECRET-PROVIDER-BODY" not in response.get_data(as_text=True)
+
+    project_id = response.json["data"]["project_id"]
+    project = ProjectManager.get_project(project_id)
+    assert project.status == ProjectStatus.FAILED
+    assert project.error == response.json["error"]
+
+
 def test_ontology_api_does_not_expose_provider_error_body(tmp_path, monkeypatch):
     class ProviderError(RuntimeError):
         status_code = 401

@@ -8,18 +8,24 @@ const availableLocales = []
 
 for (const path in localeFiles) {
   const key = path.match(/\/([^/]+)\.json$/)[1]
-  if (languages[key]) {
+  if (key === 'en' || key === 'vi') {
     messages[key] = localeFiles[path].default
     availableLocales.push({ key, label: languages[key].label })
   }
 }
 
-const savedLocale = localStorage.getItem('locale') || 'zh'
+availableLocales.sort((a, b) => a.key === 'vi' ? -1 : b.key === 'vi' ? 1 : 0)
+
+const storedLocale = localStorage.getItem('locale')
+const migrated = localStorage.getItem('focus-group-locale-migrated') === '1'
+const savedLocale = migrated && ['vi', 'en'].includes(storedLocale) ? storedLocale : 'vi'
+localStorage.setItem('locale', savedLocale)
+localStorage.setItem('focus-group-locale-migrated', '1')
 
 const i18n = createI18n({
   legacy: false,
   locale: savedLocale,
-  fallbackLocale: 'zh',
+  fallbackLocale: 'vi',
   messages
 })
 

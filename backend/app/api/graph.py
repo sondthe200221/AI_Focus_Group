@@ -26,6 +26,8 @@ from ..services.simulation_manager import SimulationManager
 from ..services.simulation_runner import SimulationRunner, RunnerStatus
 from ..services.zep_graph_memory_updater import ZepGraphMemoryManager
 from ..utils.llm_client import LLMResponseError
+from ..services.focus_group_setup import parse_product_brief
+from ..services.market_context import build_market_documents, MarketContextError
 
 # 获取日志器
 logger = get_logger('mirofish.api')
@@ -323,6 +325,8 @@ def generate_ontology():
         
         # 保存文件并提取文本
         document_texts = []
+        extracted_documents = []
+        market_upload_bytes = 0
         all_text = ""
         
         for file in uploaded_files:
@@ -333,6 +337,10 @@ def generate_ontology():
                     file, 
                     file.filename
                 )
+                if re.fullmatch(r"market-report-[1-3]\.(pdf|txt|md|markdown)", file_info["original_filename"], re.I):
+                    market_upload_bytes += file_info["size"]
+                    if file_info["size"] > 5 * 1024 * 1024 or market_upload_bytes > 10 * 1024 * 1024:
+                        raise MarketContextError("Mỗi báo cáo thị trường tối đa 5 MB và tổng cộng tối đa 10 MB.")
                 project.files.append({
                     "filename": file_info["original_filename"],
                     "size": file_info["size"]
@@ -342,6 +350,7 @@ def generate_ontology():
                 text = FileParser.extract_text(file_info["path"])
                 text = TextProcessor.preprocess_text(text)
                 document_texts.append(text)
+                extracted_documents.append({"filename": file_info["original_filename"], "text": text})
                 all_text += f"\n\n=== {file_info['original_filename']} ===\n{text}"
         
         if not document_texts:
@@ -351,6 +360,11 @@ def generate_ontology():
                 "error": t('api.noDocProcessed')
             }), 400
         
+        brief = parse_product_brief(all_text, simulation_requirement)
+        if brief and "market_reports" in brief:
+            documents = build_market_documents(brief["market_reports"], extracted_documents)
+            ProjectManager.save_market_documents(project.project_id, documents)
+
         # 保存提取的文本
         project.total_text_length = len(all_text)
         ProjectManager.save_extracted_text(project.project_id, all_text)
@@ -395,12 +409,23 @@ def generate_ontology():
         provider_status = getattr(error, "status_code", None)
         request_id = getattr(error, "request_id", None)
 
-        if isinstance(error, LLMResponseError):
+        if isinstance(error, MarketContextError):
+            public_error = str(error)
+            response_status = 400
+        elif isinstance(error, LLMResponseError):
             public_error = str(error)
             response_status = 502
             logger.exception("LLM returned an unusable ontology response")
         elif isinstance(provider_status, int):
             public_error = f"LLM provider request failed (HTTP {provider_status})"
+            if provider_status == 404:
+                public_error += (
+                    ": model or API endpoint not found. Check LLM_MODEL_NAME and "
+                    "LLM_BASE_URL in .env, then restart the backend. "
+                    "Gemini 1.5 models are retired; select a model available to your API key."
+                )
+            elif provider_status in {429, 500, 502, 503, 504}:
+                public_error += ": dịch vụ AI tạm thời quá tải hoặc không khả dụng. Hãy thử lại sau ít phút."
             if request_id:
                 safe_request_id = re.sub(
                     r"[^a-zA-Z0-9._:-]", "", str(request_id)
